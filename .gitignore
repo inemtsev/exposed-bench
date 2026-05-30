@@ -1,0 +1,17 @@
+# Gradle / JVM
+.gradle/
+build/
+out/
+
+# Kotlin compiler state (stale FIR error logs land here)
+.kotlin/
+.kotlinc/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+*.log
