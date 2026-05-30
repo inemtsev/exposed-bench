@@ -23,9 +23,11 @@ class BenchUser(id: EntityID<Int>) : IntEntity(id) {
     var email by BenchUsers.email
 }
 
-private const val DB_URL = "jdbc:postgresql://localhost:5432/exposed_bench"
-private const val DB_USER = "bench"
-private const val DB_PASSWORD = "bench123"
+// Defaults target the isolated docker-compose Postgres on host port 5433 (NOT 5432,
+// which is the local trader cluster). Override via env to point elsewhere.
+private val DB_URL = System.getenv("EXPOSED_BENCH_JDBC_URL") ?: "jdbc:postgresql://localhost:5433/exposed_bench"
+private val DB_USER = System.getenv("EXPOSED_BENCH_DB_USER") ?: "bench"
+private val DB_PASSWORD = System.getenv("EXPOSED_BENCH_DB_PASSWORD") ?: "bench123"
 
 /** Returns a configured HikariCP data source for benchmarks. */
 fun createDataSource(poolSize: Int = 2): HikariDataSource {

@@ -124,4 +124,14 @@ jmh {
 
 ## Database connection
 
-Benchmarks connect to `jdbc:postgresql://localhost:5432/exposed_bench` (user `bench`, password `bench123`). All benchmarks share a HikariCP pool of 2 connections (8 for the concurrency benchmark). The schema is created automatically in @Setup.
+Benchmarks connect to `jdbc:postgresql://localhost:5433/exposed_bench` (user `bench`, password `bench123`) — the isolated Postgres started by `docker-compose up -d`, which maps host port **5433** to the container's 5432. Host port 5432 is deliberately avoided so the bench never collides with (or runs against) another local Postgres instance.
+
+Connection settings can be overridden via environment variables — handy for pointing at a different host/port without editing code:
+
+| Variable | Default |
+|----------|---------|
+| `EXPOSED_BENCH_JDBC_URL` | `jdbc:postgresql://localhost:5433/exposed_bench` |
+| `EXPOSED_BENCH_DB_USER` | `bench` |
+| `EXPOSED_BENCH_DB_PASSWORD` | `bench123` |
+
+All benchmarks share a HikariCP pool of 2 connections (8 for the concurrency benchmark). The schema is created automatically in @Setup.
