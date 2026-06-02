@@ -46,6 +46,64 @@ ResultRow allocates a HashMap to cache column values on each row fetched from th
 Benchmarks: `fetch100Rows`, `fetch5000Rows`
 Mode: Throughput + AverageTime
 
+> **Note:** these two go through a real Postgres round-trip, so JDBC driver buffers dominate
+> `gc.alloc.rate.norm` and the few-bytes-per-read cache difference is buried. Use the DB-free
+> microbenchmark below to measure the cache change in isolation.
+
+#### ResultRowCacheBenchmark / ResultRowEntityIdViewBenchmark (DB-free)
+
+These build rows directly via `ResultRow.createAndFillValues` — no transaction, no socket — so
+`gc.alloc.rate.norm` reflects the `ResultRow` value cache alone. `ResultRowCacheBenchmark` is
+parameterized over the axes that decide whether the cache design wins:
+
+- `rowWidth` {2, 32} — columns present in the row (sizes the cache structure)
+- `coverage` {ONE, ALL} — read one column vs every present column (completeness)
+- `readsPerCol` {1, 10} — single pass vs repeated re-reads
+
+with two methods: `buildAndRead` (row construction + first-read miss) and `readHits` (pure cache
+hits on a prebuilt row). `ResultRowEntityIdViewBenchmark.readBothViews` exercises the EntityID /
+raw-`idColumn` dual-view overflow path.
+
+Benchmarks: `buildAndRead`, `readHits`, `readBothViews`
+
+##### A/B result: two-array cache vs LinkedHashMap
+
+Measured branch (`1.3.0-cachearray`, two-array cache) vs baseline (`1.3.0-main`, old
+`LinkedHashMap`), same machine, `gc.alloc.rate.norm` in **bytes/op** (lower is better). Both sides
+published to mavenLocal with `publishToMavenLocal -Pversion=...` and run via
+`-PexposedVersion=… -PjmhInclude="ResultRow(Cache|EntityId)"`.
+
+**`readHits` — cache-hit path:**
+
+| coverage | reads/col | width | main B/op | branch B/op |
+|----------|-----------|-------|-----------|-------------|
+| ONE      | 1         | any   | 24        | **0**       |
+| ONE      | 10        | any   | 240       | **0**       |
+| ALL      | 1         | 32    | 768       | **0**       |
+| ALL      | 10        | 32    | 7680      | **0**       |
+
+The old cache allocates exactly one `kotlin.Pair` (24 B) on **every** read — re-reads included —
+scaling linearly with reads × columns. The two-array cache is flat zero on hits.
+
+**`buildAndRead` — construction + first-read miss:**
+
+| coverage | reads/col | width | main B/op | branch B/op | Δ      |
+|----------|-----------|-------|-----------|-------------|--------|
+| ALL      | 1         | 32    | 4288      | 1984        | −2304  |
+| ALL      | 10        | 32    | 11200     | 1984        | −9216  |
+| ALL      | 1         | 2     | 480       | 304         | −176   |
+| ONE      | 10        | 32    | 2072      | 1984        | −88    |
+| ONE      | 1         | 32    | 1888      | **1984**    | **+96** |
+
+The branch is flat across re-reads (1984 at 1 and 10 reads) while the baseline grows. The **only**
+regression is a wide row read very sparsely on a single pass (ONE/32/1: +96 B/op): the arrays are
+allocated eagerly at `rowWidth` regardless of how many columns are read. It flips back to a win as
+soon as the row is re-read or more columns are touched.
+
+**`readBothViews` — EntityID dual-view:** main 48 B/op → branch **24 B/op**. The `id` (primary
+slot) is now zero-allocation; only the raw-id view spills a single `Pair` to overflow, versus two
+`Pair`s before.
+
 ### Issue 2 — TransactionStackBenchmark
 
 Every `transaction { }` call pushes a new entry onto a ThreadLocal stack and pops it on exit. The benchmark exposes this overhead in three modes:
@@ -113,14 +171,33 @@ JMH settings in `build.gradle.kts`:
 
 ```kotlin
 jmh {
-    includes.add(".*Benchmark.*")
+    // Narrow with -PjmhInclude=ResultRowCache to run one class without editing this file.
+    includes.add((findProperty("jmhInclude") as String?)?.let { ".*$it.*" } ?: ".*Benchmark.*")
     fork.set(1)              // forks per benchmark
-    warmupIterations.set(3)  // warmup rounds
-    iterations.set(5)        // measurement rounds
+    warmupIterations.set(2)  // warmup rounds
+    iterations.set(3)        // measurement rounds
+    warmup.set("1s")         // wall time per warmup iteration
+    timeOnIteration.set("1s") // wall time per measurement iteration
     benchmarkMode.addAll(listOf("Throughput", "AverageTime"))
     profilers.add("gc")      // allocation rate (gc.alloc.rate.norm) in every result
 }
 ```
+
+Iterations and per-iteration time are trimmed so the parameter matrix runs in a few minutes; bump
+them to `3`/`5` at the JMH default 10 s for publication-grade numbers.
+
+The Exposed version is overridable for branch-vs-main A/B comparisons:
+
+```bash
+# publish each side from the Exposed repo, then point the bench at it
+./gradlew :exposed-core:publishToMavenLocal :exposed-dao:publishToMavenLocal \
+    :exposed-jdbc:publishToMavenLocal -Pversion=1.3.0-cachearray   # on the branch
+./gradlew jmh -PexposedVersion=1.3.0-cachearray -PjmhInclude="ResultRow(Cache|EntityId)"
+```
+
+`mavenLocal()` is listed first in `repositories` so a locally published build wins over Central.
+The default `exposedVersion` (`1.3.0-cachearray`) resolves only from mavenLocal, so a fresh clone
+needs a `publishToMavenLocal` first (or override `-PexposedVersion` to a released version).
 
 ## Database connection
 
