@@ -104,6 +104,43 @@ soon as the row is re-read or more columns are touched.
 slot) is now zero-allocation; only the raw-id view spills a single `Pair` to overflow, versus two
 `Pair`s before.
 
+#### ResultRowSharedTypesBenchmark — sharing the column-type array across rows
+
+A follow-up optimization shares the per-slot column-type array across every row of a result set
+(it is row-invariant), so the bulk query iterators build it once instead of once per row. Only
+`cacheData` stays per-row. `createSharedTypes` exercises this path; `createPerRowTypes` is the
+pre-optimization baseline (the unchanged 2-arg `create`, still used by single-row/DAO paths).
+
+The full picture against the original `main` baseline is a **two-stage arc**. The two stages come
+from different benchmarks (the shared-types factory does not exist on `main`, and the value-map
+`buildAndRead` path uses the per-row fallback), so each stage is its own A/B — **do not chain the
+absolute numbers across stages**.
+
+**Stage 1 — `main` (LinkedHashMap) → two-array design.** Build a row + read every column once
+(`ResultRowCacheBenchmark.buildAndRead`, ALL/1), `gc.alloc.rate.norm` B/op:
+
+| row width | main (LinkedHashMap) | two-array design | Δ |
+|-----------|----------------------|------------------|----------------|
+| 2         | 480                  | 304              | −176 (−37%)    |
+| 32        | 4288                 | 1984             | −2304 (−54%)   |
+
+Plus the read-path win this enabled: re-reads dropped from 24 B/read to 0 (see `readHits` above).
+
+**Stage 2 — two-array per-row → shared types.** Construct one row via the iterator path
+(`ResultRowSharedTypesBenchmark`), `gc.alloc.rate.norm` B/op:
+
+| row width | per-row type array | shared type array | Δ |
+|-----------|--------------------|-------------------|--------------|
+| 2         | 136                | 112               | −24 (−18%)   |
+| 32        | 496                | 352               | −144 (−29%)  |
+
+Option A is incremental on top of the Stage-1 design: it removes one `IColumnType[rowWidth]` array
+per row (24 B at width 2, 144 B at width 32 — matching the array's size exactly) while keeping the
+zero-per-read-allocation behavior. The dominant win is Stage 1; the shared-type array adds a
+smaller, construction-only saving concentrated in high-volume DSL query iteration. Stage 2 is
+DB-free (stub `RowApi`), so it isolates the structural saving — in a real query the JDBC driver
+allocates far more per row, making the end-to-end relative reduction smaller.
+
 ### Issue 2 — TransactionStackBenchmark
 
 Every `transaction { }` call pushes a new entry onto a ThreadLocal stack and pops it on exit. The benchmark exposes this overhead in three modes:
