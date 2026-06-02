@@ -9,10 +9,13 @@ group = "dev.codingfactory"
 version = "0.1.0"
 
 repositories {
+    // mavenLocal first so branch builds published via `./gradlew publishToMavenLocal` win over Central.
+    mavenLocal()
     mavenCentral()
 }
 
-val exposedVersion = "1.2.0"
+// Override per A/B side, e.g. -PexposedVersion=1.3.0-cachearray vs -PexposedVersion=1.3.0-main.
+val exposedVersion = (findProperty("exposedVersion") as String?) ?: "1.3.0-cachearray"
 val ktorVersion = "2.3.12"
 val coroutinesVersion = "1.11.0"
 val hikariVersion = "5.1.0"
@@ -63,10 +66,14 @@ kotlin {
 }
 
 jmh {
-    includes.add(".*Benchmark.*")
+    // Narrow with -PjmhInclude=ResultRowCache to run a single benchmark class without editing this file.
+    includes.add((findProperty("jmhInclude") as String?)?.let { ".*$it.*" } ?: ".*Benchmark.*")
     fork.set(1)
-    warmupIterations.set(3)
-    iterations.set(5)
+    warmupIterations.set(2)
+    iterations.set(3)
+    // Cap per-iteration wall time so the parameter matrix stays a few minutes, not ~45.
+    warmup.set("1s")
+    timeOnIteration.set("1s")
     benchmarkMode.addAll(listOf("Throughput", "AverageTime"))
     // Run JMH's gc profiler automatically so every result includes allocation rate
     // (gc.alloc.rate.norm, bytes/op) without needing extra command-line flags.
